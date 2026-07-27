@@ -215,11 +215,58 @@ export async function parseMermaidCode(code: string): Promise<GraphData> {
     });
   }
 
+  // Helper to locate node elements in rendered SVG
+  function findNodeElement(container: HTMLElement, tempId: string, nodeId: string): Element | null {
+    const selectors = [
+      `[id^="${tempId}-${nodeId}-"]`,
+      `[id^="flowchart-${nodeId}-"]`,
+      `[id="flowchart-${nodeId}"]`,
+      `[id="${nodeId}"]`,
+      `g.node[id*="-${nodeId}-"]`,
+      `g.node[id$="-${nodeId}"]`
+    ];
+    for (const sel of selectors) {
+      const el = container.querySelector(sel);
+      if (el) return el;
+    }
+    const allNodes = container.querySelectorAll('g.node');
+    for (let i = 0; i < allNodes.length; i++) {
+      const g = allNodes[i];
+      const id = g.id || '';
+      const parts = id.split('-');
+      if (parts.includes(nodeId)) return g;
+    }
+    return null;
+  }
+
+  // Helper to locate subgraph elements in rendered SVG
+  function findSubgraphElement(container: HTMLElement, tempId: string, subId: string): Element | null {
+    const selectors = [
+      `[id^="${tempId}-${subId}-"]`,
+      `[id^="flowchart-${subId}-"]`,
+      `[id="flowchart-${subId}"]`,
+      `[id="${subId}"]`,
+      `g.cluster[id*="-${subId}-"]`,
+      `g.cluster[id$="-${subId}"]`
+    ];
+    for (const sel of selectors) {
+      const el = container.querySelector(sel);
+      if (el) return el;
+    }
+    const allClusters = container.querySelectorAll('g.cluster');
+    for (let i = 0; i < allClusters.length; i++) {
+      const g = allClusters[i];
+      const id = g.id || '';
+      const parts = id.split('-');
+      if (parts.includes(subId)) return g;
+    }
+    return null;
+  }
+
   // 2. Perform layout parsing from rendered SVG if layout comments are not present
   if (!layout || Object.keys(layout).length === 0) {
     layout = {};
     try {
-      // Clean temp IDs to prevent collisions
       const tempId = `mermaid-temp-layout-${Date.now()}`;
       const { svg } = await mermaid.render(tempId, code);
 
@@ -236,13 +283,14 @@ export async function parseMermaidCode(code: string): Promise<GraphData> {
       const svgEl = tempDiv.querySelector('svg');
       if (svgEl) {
         const svgBounds = svgEl.getBoundingClientRect();
+        const rawAbs: { [id: string]: { x: number; y: number; w: number; h: number } } = {};
 
-        // Extract coordinates of nodes (top-left bounds and actual SVG sizes)
-        nodes.forEach((node) => {
-          const nodeEl = tempDiv.querySelector(`[id^="${tempId}-${node.id}-"]`) || tempDiv.querySelector(`[id^="flowchart-${node.id}-"]`);
-          if (nodeEl) {
-            const bounds = nodeEl.getBoundingClientRect();
-            layout![node.id] = {
+        // Extract raw absolute bounds for subgraphs
+        subgraphs.forEach((sub) => {
+          const subEl = findSubgraphElement(tempDiv, tempId, sub.id);
+          if (subEl) {
+            const bounds = subEl.getBoundingClientRect();
+            rawAbs[sub.id] = {
               x: bounds.left - svgBounds.left,
               y: bounds.top - svgBounds.top,
               w: bounds.width,
@@ -251,17 +299,63 @@ export async function parseMermaidCode(code: string): Promise<GraphData> {
           }
         });
 
-        // Extract coordinates of subgraphs
-        subgraphs.forEach((sub) => {
-          const subEl = tempDiv.querySelector(`[id^="${tempId}-${sub.id}-"]`) || tempDiv.querySelector(`[id^="flowchart-${sub.id}-"]`);
-          if (subEl) {
-            const bounds = subEl.getBoundingClientRect();
-            layout![sub.id] = {
+        // Extract raw absolute bounds for nodes
+        nodes.forEach((node) => {
+          const nodeEl = findNodeElement(tempDiv, tempId, node.id);
+          if (nodeEl) {
+            const bounds = nodeEl.getBoundingClientRect();
+            rawAbs[node.id] = {
               x: bounds.left - svgBounds.left,
               y: bounds.top - svgBounds.top,
               w: bounds.width,
               h: bounds.height
             };
+          }
+        });
+
+        // Assign subgraph layout metadata
+        subgraphs.forEach((sub) => {
+          if (rawAbs[sub.id]) {
+            layout![sub.id] = { ...rawAbs[sub.id] };
+          } else {
+            // Fallback envelope if cluster SVG element wasn't directly matched
+            const subChildren = nodes.filter(n => n.parentId === sub.id && rawAbs[n.id]);
+            if (subChildren.length > 0) {
+              let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+              subChildren.forEach(child => {
+                const cLoc = rawAbs[child.id];
+                minX = Math.min(minX, cLoc.x);
+                minY = Math.min(minY, cLoc.y);
+                maxX = Math.max(maxX, cLoc.x + cLoc.w);
+                maxY = Math.max(maxY, cLoc.y + cLoc.h);
+              });
+              layout![sub.id] = {
+                x: minX - 25,
+                y: minY - 45,
+                w: (maxX - minX) + 50,
+                h: (maxY - minY) + 65
+              };
+            } else {
+              layout![sub.id] = { x: 100, y: 100, w: 220, h: 160 };
+            }
+          }
+        });
+
+        // Assign node layout metadata (relative to parent subgraph if nested)
+        nodes.forEach((node) => {
+          const nLoc = rawAbs[node.id];
+          if (nLoc) {
+            if (node.parentId && layout![node.parentId]) {
+              const pLoc = layout![node.parentId];
+              layout![node.id] = {
+                x: nLoc.x - pLoc.x,
+                y: nLoc.y - pLoc.y,
+                w: nLoc.w,
+                h: nLoc.h
+              };
+            } else {
+              layout![node.id] = { ...nLoc };
+            }
           }
         });
       }
@@ -271,62 +365,6 @@ export async function parseMermaidCode(code: string): Promise<GraphData> {
       console.error("SVG layout extraction failed, falling back to dagre", err);
       layout = computeAutoLayout(nodes, edges, subgraphs, direction);
     }
-  }
-
-  // Recalculate parent subgraph sizes and positions from child nodes to ensure zero overlap/overflow
-  if (layout) {
-    subgraphs.forEach(sub => {
-      const subChildren = nodes.filter(n => n.parentId === sub.id);
-      if (subChildren.length > 0) {
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        
-        subChildren.forEach(child => {
-          const cLoc = layout![child.id];
-          if (cLoc) {
-            minX = Math.min(minX, cLoc.x);
-            minY = Math.min(minY, cLoc.y);
-            maxX = Math.max(maxX, cLoc.x + (cLoc.w || 150));
-            maxY = Math.max(maxY, cLoc.y + (cLoc.h || 50));
-          }
-        });
-        
-        if (minX !== Infinity) {
-          const paddingLeftRight = 40;
-          const paddingTop = 60;
-          const paddingBottom = 40;
-          
-          const subX = minX - paddingLeftRight;
-          const subY = minY - paddingTop;
-          const subW = (maxX - minX) + paddingLeftRight * 2;
-          const subH = (maxY - minY) + paddingTop + paddingBottom;
-          
-          layout![sub.id] = {
-            x: subX,
-            y: subY,
-            w: subW,
-            h: subH
-          };
-          
-          // Adjust child relative coordinates to parent subgraph top-left
-          subChildren.forEach(child => {
-            const cLoc = layout![child.id];
-            if (cLoc) {
-              layout![child.id] = {
-                ...cLoc,
-                x: cLoc.x - subX,
-                y: cLoc.y - subY
-              };
-            }
-          });
-        }
-      } else {
-        // Fallback for empty subgraphs
-        layout![sub.id] = layout![sub.id] || { x: 100, y: 100, w: 220, h: 160 };
-      }
-    });
   }
 
   if (layout) {

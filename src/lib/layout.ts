@@ -12,22 +12,22 @@ export function computeAutoLayout(
   // Set rankdir to direction (TB, LR, etc.)
   g.setGraph({
     rankdir: direction || 'TD',
-    nodesep: 140,
-    ranksep: 140,
-    marginx: 60,
-    marginy: 60
+    nodesep: 50,
+    ranksep: 50,
+    marginx: 20,
+    marginy: 20
   });
   
   g.setDefaultEdgeLabel(() => ({}));
 
-  // 1. Add subgraphs to graph lib with margins/padding to prevent overlapping
+  // 1. Add subgraphs to graph lib
   subgraphs.forEach(sub => {
     g.setNode(sub.id, { 
       label: sub.title,
-      paddingLeft: 40,
-      paddingRight: 40,
-      paddingTop: 60,  // Header space
-      paddingBottom: 40
+      paddingLeft: 25,
+      paddingRight: 25,
+      paddingTop: 45,  // Header space
+      paddingBottom: 25
     });
   });
 
